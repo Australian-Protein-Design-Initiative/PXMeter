@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import argparse
+import json
 import logging
 import random
 import re
@@ -23,6 +24,11 @@ from typing import Optional
 from joblib import Parallel, delayed
 from tqdm import tqdm
 
+from pxmeter.input_builder.capabilities import (
+    VALID_ON_UNSUPPORTED,
+    check_unsupported,
+    enforce_unsupported_policy,
+)
 from pxmeter.input_builder.constants import VALID_INPUT_TYPES, VALID_OUTPUT_TYPES
 from pxmeter.input_builder.interactive import run_interactive_gen
 from pxmeter.input_builder.model_inputs.alphafold3 import AlpahFold3Input
@@ -33,36 +39,16 @@ from pxmeter.input_builder.seq import Sequences, SequencesFilter
 from pxmeter.utils import str_to_none
 
 
-def gen_one(
+def load_sequences_list(
     input_f: Path,
-    output_f: Path,
     input_type: str,
-    output_type: str,
-    seeds: list[int],
     assembly_id: Optional[str] = None,
     keep_polymer_crosslinks: bool = False,
     remove_entity_types: Optional[list[str]] = None,
     use_ori_chain_id: bool = True,
-):
-    """
-    Generate a single model-input file from one source file.
-
-    Args:
-        input_f (Path): Input file path (CIF / AF3 JSON / Protenix JSON).
-        output_f (Path): Output file path to write the converted input.
-        input_type (str): Input type, e.g. "cif", "af3", or "protenix".
-        output_type (str): Output type, e.g. "af3" or "protenix".
-        seeds (list[int]): List of model seeds to encode in the output.
-            Required for AF3, optional or unused for other formats.
-        assembly_id (str | None, optional): Assembly ID for CIF input. Defaults to None.
-        keep_polymer_crosslinks (bool, optional): If True, keep polymer-polymer
-            crosslinks (e.g. disulfide bonds, cyclic-peptides) in the bonds list. Defaults to False.
-        remove_entity_types (list[str] | None, optional): List of entity types to remove.
-            Choices: "ligand", "ion", "glycan", "protein", "dna", "rna", "covalent_ligand".
-        use_ori_chain_id (bool, optional): If True, use original chain ID from the input file.
-            Defaults to True.
-    """
-    output_f.parent.mkdir(parents=True, exist_ok=True)
+) -> list[Sequences]:
+    """Load and optionally filter Sequences from a supported input file."""
+    input_type = input_type.strip().lower()
     if input_type == "cif":
         seqs_list = [
             Sequences.from_mmcif(
@@ -86,7 +72,8 @@ def gen_one(
     else:
         raise ValueError(f"Unsupported input type: {input_type}")
 
-    for i, seqs in enumerate(seqs_list):
+    filtered_list: list[Sequences] = []
+    for seqs in seqs_list:
         if not use_ori_chain_id:
             for seq in seqs.sequences:
                 seq.ori_chain_id = None
@@ -107,6 +94,57 @@ def gen_one(
                     seqs = remove_method_map[rm_type]()
                 else:
                     logging.warning(f"Unknown entity type to remove: {rm_type}")
+        filtered_list.append(seqs)
+    return filtered_list
+
+
+def gen_one(
+    input_f: Path,
+    output_f: Path,
+    input_type: str,
+    output_type: str,
+    seeds: list[int],
+    assembly_id: Optional[str] = None,
+    keep_polymer_crosslinks: bool = False,
+    remove_entity_types: Optional[list[str]] = None,
+    use_ori_chain_id: bool = True,
+    on_unsupported: str = "warn-drop",
+    drop_report_path: Optional[Path] = None,
+):
+    """
+    Generate a single model-input file from one source file.
+
+    Args:
+        input_f (Path): Input file path (CIF / AF3 JSON / Protenix JSON).
+        output_f (Path): Output file path to write the converted input.
+        input_type (str): Input type, e.g. "cif", "af3", or "protenix".
+        output_type (str): Output type, e.g. "af3" or "protenix".
+        seeds (list[int]): List of model seeds to encode in the output.
+            Required for AF3, optional or unused for other formats.
+        assembly_id (str | None, optional): Assembly ID for CIF input. Defaults to None.
+        keep_polymer_crosslinks (bool, optional): If True, keep polymer-polymer
+            crosslinks (e.g. disulfide bonds, cyclic-peptides) in the bonds list. Defaults to False.
+        remove_entity_types (list[str] | None, optional): List of entity types to remove.
+            Choices: "ligand", "ion", "glycan", "protein", "dna", "rna", "covalent_ligand".
+        use_ori_chain_id (bool, optional): If True, use original chain ID from the input file.
+            Defaults to True.
+        on_unsupported (str, optional): Policy for features unsupported by `output_type`.
+            Choices: "fail", "warn-drop", "drop". Defaults to "warn-drop".
+        drop_report_path (Path | None, optional): Optional path to write a JSON drop report.
+    """
+    output_f.parent.mkdir(parents=True, exist_ok=True)
+    seqs_list = load_sequences_list(
+        input_f,
+        input_type,
+        assembly_id=assembly_id,
+        keep_polymer_crosslinks=keep_polymer_crosslinks,
+        remove_entity_types=remove_entity_types,
+        use_ori_chain_id=use_ori_chain_id,
+    )
+
+    for i, seqs in enumerate(seqs_list):
+        drops = check_unsupported(seqs, output_type)
+        enforce_unsupported_policy(drops, on_unsupported, output_type)
 
         if len(seqs_list) > 1:
             name_suffix = seqs.name if seqs.name else f"query_{i}"
@@ -114,8 +152,29 @@ def gen_one(
             curr_output_f = output_f.with_name(
                 f"{output_f.stem}_{name_suffix}{output_f.suffix}"
             )
+            curr_drop_report_f = (
+                drop_report_path.with_name(
+                    f"{drop_report_path.stem}_{name_suffix}{drop_report_path.suffix}"
+                )
+                if drop_report_path is not None
+                else None
+            )
         else:
             curr_output_f = output_f
+            curr_drop_report_f = drop_report_path
+
+        if curr_drop_report_f is not None:
+            curr_drop_report_f.parent.mkdir(parents=True, exist_ok=True)
+            with curr_drop_report_f.open("w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "engine": output_type.strip().lower(),
+                        "policy": on_unsupported,
+                        "dropped": [d.to_dict() for d in drops],
+                    },
+                    f,
+                    indent=2,
+                )
 
         if output_type == "af3":
             AlpahFold3Input.from_sequences(seqs, seeds).to_json_file(curr_output_f)
@@ -139,6 +198,8 @@ def gen_batch(
     keep_polymer_crosslinks: bool = False,
     remove_entity_types: Optional[list[str]] = None,
     use_ori_chain_id: bool = True,
+    on_unsupported: str = "warn-drop",
+    drop_report_path: Optional[Path] = None,
 ):
     """
     Generate model-input files for a batch of inputs in parallel.
@@ -158,6 +219,9 @@ def gen_batch(
         remove_entity_types (list[str] | None, optional): List of entity types to remove.
         use_ori_chain_id (bool, optional): If True, use original chain ID from the input file.
             Defaults to True.
+        on_unsupported (str, optional): Policy for features unsupported by `output_type`.
+            Defaults to "warn-drop".
+        drop_report_path (Path | None, optional): Optional directory for per-file JSON drop reports.
     """
 
     def try_gen_one(
@@ -170,6 +234,8 @@ def gen_batch(
         keep_polymer_crosslinks,
         remove_entity_types,
         use_ori_chain_id,
+        on_unsupported,
+        per_file_drop_report,
     ):
         try:
             gen_one(
@@ -182,6 +248,8 @@ def gen_batch(
                 keep_polymer_crosslinks,
                 remove_entity_types,
                 use_ori_chain_id,
+                on_unsupported=on_unsupported,
+                drop_report_path=per_file_drop_report,
             )
             return 1
         except Exception as e:
@@ -212,6 +280,10 @@ def gen_batch(
                     keep_polymer_crosslinks,
                     remove_entity_types,
                     use_ori_chain_id,
+                    on_unsupported,
+                    (drop_report_path / f"{out.stem}.drop_report.json")
+                    if drop_report_path is not None
+                    else None,
                 )
                 for inp, out in input_and_output_files
             ),
@@ -245,6 +317,8 @@ def run_gen_input(
     keep_polymer_crosslinks: bool = False,
     remove_entity_types: Optional[list[str]] = None,
     use_ori_chain_id: bool = True,
+    on_unsupported: str = "warn-drop",
+    drop_report_path: Optional[Path] = None,
 ):
     """
     Entry point for generating model inputs from files or directories.
@@ -369,6 +443,8 @@ def run_gen_input(
             keep_polymer_crosslinks,
             remove_entity_types,
             use_ori_chain_id,
+            on_unsupported=on_unsupported,
+            drop_report_path=drop_report_path,
         )
 
     else:
@@ -382,6 +458,8 @@ def run_gen_input(
             keep_polymer_crosslinks,
             remove_entity_types,
             use_ori_chain_id,
+            on_unsupported=on_unsupported,
+            drop_report_path=drop_report_path,
         )
         logging.info("Generated %s from %s", output_path, input_path)
 
@@ -485,6 +563,21 @@ def main():
         action="store_false",
         help="Reassign chain IDs, ignoring original ones from the input file.",
     )
+    parser.add_argument(
+        "--on-unsupported",
+        dest="on_unsupported",
+        type=str,
+        default="warn-drop",
+        choices=VALID_ON_UNSUPPORTED,
+        help="Policy for features unsupported by the target engine.",
+    )
+    parser.add_argument(
+        "--drop-report",
+        dest="drop_report_path",
+        type=Path,
+        default=None,
+        help="Optional path to write a JSON report of dropped features.",
+    )
     parser.set_defaults(use_ori_chain_id=True)
     args = parser.parse_args()
 
@@ -522,6 +615,8 @@ def main():
         keep_polymer_crosslinks=args.keep_polymer_crosslinks,
         remove_entity_types=remove_entity_types,
         use_ori_chain_id=args.use_ori_chain_id,
+        on_unsupported=args.on_unsupported,
+        drop_report_path=args.drop_report_path,
     )
 
 

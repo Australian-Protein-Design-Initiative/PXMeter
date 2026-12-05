@@ -237,6 +237,120 @@ class TestInputBuilder(unittest.TestCase):
         self.assertEqual(len(seqs_from_cif.bonds), len(seqs_from_boltz.bonds))
 
 
+class TestUnsupportedPolicyAndCheck(unittest.TestCase):
+    """Unsupported engine features are detected, gated, and reported."""
+
+    def _make_glyco_af3_json(self, path: Path) -> None:
+        payload = {
+            "name": "glyco_test",
+            "modelSeeds": [0],
+            "dialect": "alphafold3",
+            "version": 2,
+            "sequences": [
+                {"protein": {"id": "A", "sequence": "MKTANIS"}},
+                {"ligand": {"id": "E", "ccdCodes": ["NAG", "NAG", "BMA"]}},
+            ],
+            "bondedAtomPairs": [
+                [["A", 5, "ND2"], ["E", 1, "C1"]],
+                [["E", 1, "O4"], ["E", 2, "C1"]],
+            ],
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_check_unsupported_engines(self):
+        from pxmeter.input_builder.capabilities import check_unsupported
+        from pxmeter.input_builder.model_inputs.alphafold3 import AlpahFold3Input
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            spec = Path(tmpdir) / "spec.json"
+            self._make_glyco_af3_json(spec)
+            seqs = AlpahFold3Input.from_json_file(spec).to_sequences()
+
+        self.assertEqual(check_unsupported(seqs, "af3"), [])
+        self.assertEqual(check_unsupported(seqs, "protenix"), [])
+
+        boltz_drops = check_unsupported(seqs, "boltz")
+        self.assertEqual([d.kind for d in boltz_drops], ["multi_ccd_ligand", "covalent_bond", "covalent_bond"])
+
+        of3_drops = check_unsupported(seqs, "openfold3")
+        self.assertEqual([d.kind for d in of3_drops], ["multi_ccd_ligand", "covalent_bond", "covalent_bond"])
+
+    def test_on_unsupported_fail_and_warn_drop(self):
+        from pxmeter.input_builder.capabilities import UnsupportedFeatureError
+        from pxmeter.input_builder.gen_input import gen_one
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            spec = tmp / "spec.json"
+            self._make_glyco_af3_json(spec)
+
+            for engine, ext in (("boltz", "yaml"), ("openfold3", "json")):
+                with self.assertRaises(UnsupportedFeatureError):
+                    gen_one(
+                        spec,
+                        tmp / f"{engine}_fail.{ext}",
+                        input_type="af3",
+                        output_type=engine,
+                        seeds=[0],
+                        on_unsupported="fail",
+                    )
+
+            for engine, ext in (("af3", "json"), ("protenix", "json")):
+                out = tmp / f"{engine}_ok.{ext}"
+                gen_one(
+                    spec,
+                    out,
+                    input_type="af3",
+                    output_type=engine,
+                    seeds=[0],
+                    on_unsupported="fail",
+                )
+                self.assertTrue(out.exists())
+
+            drop_report = tmp / "boltz_drops.json"
+            boltz_out = tmp / "boltz_warn.yaml"
+            with self.assertLogs("pxmeter.input_builder.capabilities", level="WARNING"):
+                gen_one(
+                    spec,
+                    boltz_out,
+                    input_type="af3",
+                    output_type="boltz",
+                    seeds=[0],
+                    on_unsupported="warn-drop",
+                    drop_report_path=drop_report,
+                )
+            self.assertTrue(boltz_out.exists())
+            report_data = json.loads(drop_report.read_text(encoding="utf-8"))
+            self.assertEqual(report_data["engine"], "boltz")
+            self.assertEqual(report_data["policy"], "warn-drop")
+            self.assertEqual(len(report_data["dropped"]), 3)
+
+    def test_cli_check_input(self):
+        from click.testing import CliRunner
+        from pxmeter.cli import cli
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            spec = Path(tmpdir) / "spec.json"
+            self._make_glyco_af3_json(spec)
+
+            runner = CliRunner()
+            ok_res = runner.invoke(
+                cli, ["check-input", "-i", str(spec), "-it", "af3", "-ot", "af3,protenix", "--json"]
+            )
+            self.assertEqual(ok_res.exit_code, 0, ok_res.output)
+            ok_json = json.loads(ok_res.output)
+            self.assertTrue(ok_json["af3"]["supported"])
+            self.assertTrue(ok_json["protenix"]["supported"])
+
+            bad_res = runner.invoke(
+                cli, ["check-input", "-i", str(spec), "-it", "af3", "-ot", "boltz,openfold3", "--json"]
+            )
+            self.assertEqual(bad_res.exit_code, 1, bad_res.output)
+            bad_json = json.loads(bad_res.output)
+            self.assertFalse(bad_json["boltz"]["supported"])
+            self.assertFalse(bad_json["openfold3"]["supported"])
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     unittest.main()

@@ -295,7 +295,7 @@ class BoltzInput:
         for idx, seq in enumerate(self.sequences):
             if not seq.is_polymer():
                 if seq.ccd_codes and len(seq.ccd_codes) > 1:
-                    logger.debug(
+                    logger.warning(
                         "Boltz not support multiple CCD codes for ligand. "
                         "Skip ligand: %s",
                         seq.ccd_codes,
