@@ -240,3 +240,36 @@ class TestInputBuilder(unittest.TestCase):
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     unittest.main()
+
+
+class TestEntityPolyCrossCheck(unittest.TestCase):
+    """`_entity_poly_seq` is cross-checked against the observed residues."""
+
+    def test_is_subsequence(self):
+        """Gaps are fine; a different sequence is not."""
+        self.assertTrue(Sequences._is_subsequence("ACDE", "ACDE"))
+        self.assertTrue(Sequences._is_subsequence("ADE", "ACDE"))  # gap
+        self.assertTrue(Sequences._is_subsequence("", "ACDE"))
+        self.assertTrue(Sequences._is_subsequence("AXE", "ACDE"))  # unknown component
+        self.assertFalse(Sequences._is_subsequence("ACDEF", "ACDE"))  # too long
+        self.assertFalse(Sequences._is_subsequence("EDCA", "ACDE"))  # reordered
+        self.assertFalse(Sequences._is_subsequence("GGGG", "AAAA"))  # different chain
+
+    def test_deposited_structure_is_unchanged(self):
+        """A well-formed file keeps its entity sequences and logs nothing."""
+        with self.assertNoLogs("pxmeter.input_builder.seq", level="WARNING"):
+            seqs = Sequences.from_mmcif(TEST_DATA_DIR / "7n0a_ref.cif")
+        self.assertGreater(len(seqs.sequences), 0)
+
+    def test_mismatched_entity_poly_falls_back_to_atom_site(self):
+        """A chain whose atoms contradict its entity gets its observed sequence."""
+        cif = TEST_DATA_DIR / "mismatched_entity_poly.cif"
+        with self.assertLogs("pxmeter.input_builder.seq", level="WARNING") as ctx:
+            seqs = Sequences.from_mmcif(cif)
+        self.assertIn("Chain B is assigned to entity 1", ctx.output[0])
+
+        by_chain = {s.ori_chain_id: s.sequence for s in seqs.sequences}
+        # Chain A agrees with the entity record and is left alone.
+        self.assertEqual(by_chain["A"], "AAAA")
+        # Chain B is poly-GLY in atom_site despite the poly-ALA entity record.
+        self.assertEqual(by_chain["B"], "GGGG")
