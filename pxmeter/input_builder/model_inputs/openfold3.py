@@ -97,7 +97,7 @@ class OpenFold3Input:
         else:
             # Ligand
             if sequence.ccd_codes and len(sequence.ccd_codes) > 1:
-                logger.debug(
+                logger.warning(
                     "OpenFold3 currently does not support multiple CCDs in a single chain. "
                     "Skipping entity with CCD codes: %s",
                     sequence.ccd_codes
@@ -132,7 +132,7 @@ class OpenFold3Input:
             OpenFold3Input: Constructed OpenFold3 input object.
         """
         if sequences.bonds:
-            logger.debug(
+            logger.warning(
                 "OpenFold3 currently does not support explicit covalent bonds via JSON. "
                 "The provided bonds will be ignored, and any covalent ligands will be removed."
             )

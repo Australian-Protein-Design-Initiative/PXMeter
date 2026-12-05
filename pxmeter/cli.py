@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import logging
 import sys
 from pathlib import Path
@@ -22,8 +23,12 @@ from biotite import setup_ccd
 
 from pxmeter.configs.run_config import apply_run_config_overrides
 from pxmeter.eval import evaluate, MetricResult
+from pxmeter.input_builder.capabilities import (
+    VALID_ON_UNSUPPORTED,
+    check_unsupported,
+)
 from pxmeter.input_builder.constants import VALID_INPUT_TYPES, VALID_OUTPUT_TYPES
-from pxmeter.input_builder.gen_input import run_gen_input
+from pxmeter.input_builder.gen_input import load_sequences_list, run_gen_input
 from pxmeter.input_builder.interactive import run_interactive_gen
 from pxmeter.metrics.stereochemistry.check import stereochem_check_to_csv
 from pxmeter.utils import read_chain_id_to_mol_from_json, str_to_none
@@ -339,6 +344,20 @@ def update():
     is_flag=True,
     help="Reassign chain IDs, ignoring original ones from the input file.",
 )
+@click.option(
+    "--on-unsupported",
+    type=click.Choice(VALID_ON_UNSUPPORTED, case_sensitive=False),
+    default="warn-drop",
+    show_default=True,
+    help="Policy for features unsupported by the target engine.",
+)
+@click.option(
+    "--drop-report",
+    "drop_report_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Optional JSON path (or directory in batch mode) to record dropped features.",
+)
 def gen_input_cli(
     input_path: Optional[Path],
     output_path: Optional[Path],
@@ -353,6 +372,8 @@ def gen_input_cli(
     keep_polymer_crosslinks: bool = False,
     remove_entity_types: Optional[str] = None,
     reassign_chain_id: bool = False,
+    on_unsupported: str = "warn-drop",
+    drop_report_path: Optional[Path] = None,
 ):
     """
     Generate model inputs.
@@ -394,4 +415,124 @@ def gen_input_cli(
         keep_polymer_crosslinks=keep_polymer_crosslinks,
         remove_entity_types=remove_entity_types_lst,
         use_ori_chain_id=not reassign_chain_id,
+        on_unsupported=on_unsupported.lower(),
+        drop_report_path=drop_report_path,
     )
+
+
+@cli.command(name="check-input")
+@click.option(
+    "-i",
+    "--input",
+    "input_path",
+    type=click.Path(path_type=Path, exists=True),
+    required=True,
+    help="Input structure or spec file.",
+)
+@click.option(
+    "-it",
+    "--input-type",
+    type=click.Choice(VALID_INPUT_TYPES, case_sensitive=False),
+    required=True,
+    help="Input type, choices: " + ", ".join(VALID_INPUT_TYPES),
+)
+@click.option(
+    "-ot",
+    "--output-types",
+    type=str,
+    required=True,
+    help="Comma-separated target engines, choices: " + ", ".join(VALID_OUTPUT_TYPES),
+)
+@click.option(
+    "-a",
+    "--assembly-id",
+    type=str,
+    default=None,
+    help="Assembly ID in the input CIF file. Defaults to None.",
+)
+@click.option(
+    "--keep_polymer_crosslinks",
+    is_flag=True,
+    help="Keep polymer-polymer crosslinks (e.g. disulfide bonds) in the bonds list.",
+)
+@click.option(
+    "-rm",
+    "--remove-entity-types",
+    type=str,
+    default=None,
+    help=(
+        "Comma-separated list of entity types to remove from the input. "
+        "Choices: ligand, ion, glycan, protein, dna, rna, covalent_ligand."
+    ),
+)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Emit the capability check report as JSON.",
+)
+def check_input_cli(
+    input_path: Path,
+    input_type: str,
+    output_types: str,
+    assembly_id: Optional[str] = None,
+    keep_polymer_crosslinks: bool = False,
+    remove_entity_types: Optional[str] = None,
+    as_json: bool = False,
+):
+    """
+    Check whether an input structure or spec can be represented by target engines.
+    """
+    assembly_id = str_to_none(assembly_id)
+    engines = [e.strip().lower() for e in output_types.split(",") if e.strip()]
+    invalid = [e for e in engines if e not in VALID_OUTPUT_TYPES]
+    if not engines or invalid:
+        raise click.UsageError(
+            f"Invalid --output-types {invalid or output_types}; choices: {', '.join(VALID_OUTPUT_TYPES)}"
+        )
+
+    remove_entity_types_lst = None
+    if remove_entity_types:
+        remove_entity_types_lst = [
+            x.strip().lower() for x in remove_entity_types.split(",") if x.strip()
+        ]
+
+    seqs_list = load_sequences_list(
+        input_path,
+        input_type,
+        assembly_id=assembly_id,
+        keep_polymer_crosslinks=keep_polymer_crosslinks,
+        remove_entity_types=remove_entity_types_lst,
+    )
+
+    report = {}
+    any_unsupported = False
+    for engine in engines:
+        engine_drops = []
+        for seqs in seqs_list:
+            engine_drops.extend(d.to_dict() for d in check_unsupported(seqs, engine))
+        if engine_drops:
+            any_unsupported = True
+        report[engine] = {
+            "supported": not engine_drops,
+            "dropped": engine_drops,
+        }
+
+    if as_json:
+        click.echo(json.dumps(report, indent=2))
+    else:
+        for engine, entry in report.items():
+            if entry["supported"]:
+                click.echo(f"{engine}: OK")
+            else:
+                click.echo(
+                    f"{engine}: UNSUPPORTED ({len(entry['dropped'])} dropped feature(s))"
+                )
+                for d in entry["dropped"]:
+                    chain_str = f"chain {d['chain_id']}" if d["chain_id"] else "unlabelled chain"
+                    click.echo(
+                        f"  - [{d['kind']}] {chain_str} ({d['detail']}): {d['reason']}"
+                    )
+
+    if any_unsupported:
+        sys.exit(1)
