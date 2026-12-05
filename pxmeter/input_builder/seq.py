@@ -453,6 +453,36 @@ class Sequences:
         return seq
 
     @staticmethod
+    def _res_id_positions(
+        observed_res_ids: list[int], seq_length: int
+    ) -> dict[int, int]:
+        """res_id -> 1-based sequence position, or empty when the ids are already it.
+
+        `label_seq_id` indexes `_entity_poly_seq`, so it is a sequence position whenever
+        the sequence came from there - including when residues are unobserved, since
+        those still occupy their positions. The two part company only when the sequence
+        holds the observed residues and nothing else, and those are not numbered from 1:
+        a chain cropped to residues 6-180 and written without `_entity_poly_seq` has a
+        175-residue sequence whose position 15 is `label_seq_id` 20.
+
+        Observing fewer residues than the sequence is long is the tell for the first
+        case, so the remap is confined to chains where every position is observed.
+        """
+        if len(observed_res_ids) != seq_length:
+            return {}
+        if observed_res_ids == list(range(1, seq_length + 1)):
+            return {}
+        return {res_id: i for i, res_id in enumerate(observed_res_ids, start=1)}
+
+    @staticmethod
+    def _observed_res_ids(structure: Structure, chain_id: str) -> list[int]:
+        """`chain_id`'s residue ids, in the same order as `_observed_sequence`."""
+        chain_mask = structure.uni_chain_id == chain_id
+        res_ids = structure.atom_array.res_id[chain_mask]
+        _, starts = np.unique(res_ids, return_index=True)
+        return [int(r) for r in res_ids[np.sort(starts)]]
+
+    @staticmethod
     def _is_subsequence(observed: str, entity_seq: str) -> bool:
         """
         Whether every observed residue appears in `entity_seq`, in order.
@@ -474,19 +504,24 @@ class Sequences:
     @staticmethod
     def _chain_sequence(
         structure: Structure, chain_id: str, entity_id: str, entity_seq: str
-    ) -> str:
+    ) -> tuple[str, bool]:
         """
-        The sequence to use for `chain_id`, preferring its entity's.
+        The sequence to use for `chain_id`, preferring its entity's, and whether it was
+        rebuilt from the observed residues rather than taken from `_entity_poly_seq`.
 
         Falls back to the observed residues when the file's `_entity_poly_seq` cannot be
         describing this chain. That happens with structures written by prediction and design
         tools rather than deposited ones: RFdiffusion4-Proteina, for example, has been seen
         to list a designed binder chain and an unrelated target chain under a single
         `_entity_poly` entity, giving both the binder's sequence.
+
+        The caller has to know which of the two it got: `label_seq_id` indexes
+        `_entity_poly_seq`, so it is a position in the entity sequence but not in a
+        rebuilt one.
         """
         observed = Sequences._observed_sequence(structure, chain_id)
         if not observed or Sequences._is_subsequence(observed, entity_seq):
-            return entity_seq
+            return entity_seq, False
 
         logger.warning(
             "Chain %s is assigned to entity %s, but its %d observed residues are not a "
@@ -498,13 +533,26 @@ class Sequences:
             len(observed),
             len(entity_seq),
         )
-        return observed
+        return observed, True
 
     @staticmethod
-    def _get_polymer_seqs(structure: Structure) -> list[PolymerChainSequence]:
+    def _get_polymer_seqs(
+        structure: Structure,
+    ) -> tuple[list[PolymerChainSequence], dict[str, dict[int, int]]]:
+        """The polymer chains, and a res_id -> sequence position map for any chain whose
+        residue ids are not already positions in its sequence.
+
+        `label_seq_id` indexes `_entity_poly_seq`, so it is a sequence position for a
+        deposited structure and for any chain whose unobserved residues are still
+        declared. It is not one when the sequence holds the observed residues only and
+        those residues are not numbered from 1 - a target cropped to residues 6-180 and
+        written without `_entity_poly_seq`, say. Everything that treats a residue id as a
+        position (bonds, above all) needs the map for those chains.
+        """
         atom_array = structure.atom_array
         res_id_and_name = np.stack((atom_array.res_id, atom_array.res_name), axis=1)
         polymer_seqs = []
+        rebuilt_positions: dict[str, dict[int, int]] = {}
         for entity_id, seq in sorted(
             structure.entity_poly_seq.items(), key=lambda x: int(x[0])
         ):
@@ -537,18 +585,24 @@ class Sequences:
                 ori_chains.append(chain_id)
 
             for chain_id in ori_chains:
+                sequence, rebuilt = Sequences._chain_sequence(
+                    structure, chain_id, entity_id, seq
+                )
+                positions = Sequences._res_id_positions(
+                    Sequences._observed_res_ids(structure, chain_id), len(sequence)
+                )
+                if positions:
+                    rebuilt_positions[str(chain_id)] = positions
                 polymer_seqs.append(
                     PolymerChainSequence(
-                        sequence=Sequences._chain_sequence(
-                            structure, chain_id, entity_id, seq
-                        ),
+                        sequence=sequence,
                         entity_type=str(entity_type),
                         modifications=tuple(zip(mod_positions, mod_types)),
                         ori_entity_id=str(entity_id),
                         ori_chain_id=str(chain_id),
                     )
                 )
-        return polymer_seqs
+        return polymer_seqs, rebuilt_positions
 
     @staticmethod
     def _get_non_polymer_seqs(structure: Structure) -> list[LigandChainSequence]:
@@ -584,7 +638,23 @@ class Sequences:
         seqs_lst: list[Union[PolymerChainSequence, LigandChainSequence]],
         keep_polymer_crosslinks: bool = False,
         remove_metalc: bool = True,
+        rebuilt_positions: Optional[dict[str, dict[int, int]]] = None,
     ) -> tuple[Bond]:
+        """A bond's res_id is a position in the chain's sequence, not its `label_seq_id`.
+
+        The two are the same whenever the sequence came from `_entity_poly_seq`, which is
+        what `label_seq_id` indexes. They are not the same for a chain whose sequence had
+        to be rebuilt from the observed residues: a target cropped to residues 6-180 and
+        written without `_entity_poly_seq` has a 175-residue sequence whose position 15 is
+        `label_seq_id` 20, and a bond left at 20 lands five residues downstream - on an
+        arginine where the N-glycosylated asparagine should be. `rebuilt_positions` carries
+        the correction for those chains.
+        """
+        rebuilt_positions = rebuilt_positions or {}
+
+        def to_position(ori_chain_id, res_id: int) -> int:
+            return rebuilt_positions.get(str(ori_chain_id), {}).get(res_id, res_id)
+
         # Map ori_chain_id to chain_index
         ori_chain_id_to_index = {seq.ori_chain_id: i for i, seq in enumerate(seqs_lst)}
 
@@ -634,10 +704,10 @@ class Sequences:
             bonds.append(
                 Bond(
                     chain_index_1=int(chain_index_1),
-                    res_id_1=int(res_1),
+                    res_id_1=to_position(ori_chain_id_1, int(res_1)),
                     atom_name_1=str(atom_1),
                     chain_index_2=int(chain_index_2),
-                    res_id_2=int(res_2),
+                    res_id_2=to_position(ori_chain_id_2, int(res_2)),
                     atom_name_2=str(atom_2),
                     ori_chain_id_1=ori_chain_id_1,
                     ori_chain_id_2=ori_chain_id_2,
@@ -694,7 +764,7 @@ class Sequences:
         )
         structure = structure.select_substructure(non_std_polymer_entity_mask)
 
-        polymer_seqs = Sequences._get_polymer_seqs(structure)
+        polymer_seqs, rebuilt_positions = Sequences._get_polymer_seqs(structure)
         non_polymer_seqs = Sequences._get_non_polymer_seqs(structure)
         all_seqs = polymer_seqs + non_polymer_seqs
 
@@ -703,6 +773,7 @@ class Sequences:
             all_seqs,
             keep_polymer_crosslinks=keep_polymer_crosslinks,
             remove_metalc=True,
+            rebuilt_positions=rebuilt_positions,
         )
         return cls(name=structure.entry_id, sequences=tuple(all_seqs), bonds=bonds)
 

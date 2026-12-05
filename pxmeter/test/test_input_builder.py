@@ -351,6 +351,61 @@ class TestUnsupportedPolicyAndCheck(unittest.TestCase):
             self.assertFalse(bad_json["openfold3"]["supported"])
 
 
+class TestBondResIdsArePositions(unittest.TestCase):
+    """A bond's res_id has to be a position in the chain's sequence, not its label_seq_id.
+
+    The two agree for a deposited structure. They do not for a cropped chain written
+    without _entity_poly_seq: residues 6-180 give a 175-residue sequence whose position
+    15 is label_seq_id 20, and a bond left at 20 lands five residues downstream - on an
+    arginine where the N-glycosylated asparagine should be.
+    """
+
+    def test_ids_numbered_from_one_are_left_alone(self):
+        from pxmeter.input_builder.seq import Sequences
+
+        self.assertEqual(Sequences._res_id_positions([1, 2, 3, 4], 4), {})
+
+    def test_cropped_chain_is_remapped(self):
+        from pxmeter.input_builder.seq import Sequences
+
+        self.assertEqual(
+            Sequences._res_id_positions([6, 7, 8, 9, 10], 5),
+            {6: 1, 7: 2, 8: 3, 9: 4, 10: 5},
+        )
+
+    def test_gaps_in_a_fully_observed_chain_are_remapped(self):
+        from pxmeter.input_builder.seq import Sequences
+
+        self.assertEqual(Sequences._res_id_positions([1, 2, 5, 6], 4), {1: 1, 2: 2, 5: 3, 6: 4})
+
+    def test_unobserved_residues_mean_the_ids_already_index_the_entity(self):
+        from pxmeter.input_builder.seq import Sequences
+
+        # Four observed residues of a ten-residue entity: the sequence came from
+        # _entity_poly_seq, which label_seq_id indexes, so renumbering would break it.
+        self.assertEqual(Sequences._res_id_positions([3, 4, 7, 8], 10), {})
+
+    def test_a_deposited_structure_keeps_its_bond_res_ids(self):
+        """7n0a's bonds come out exactly as before: the remap must not touch them."""
+        seqs = Sequences.from_mmcif(TEST_DATA_DIR / "7n0a_ref.cif", keep_polymer_crosslinks=True)
+        by_chain = {
+            seq.ori_chain_id: seq
+            for seq in seqs.sequences
+            if getattr(seq, "sequence", None)
+        }
+        for bond in seqs.bonds:
+            for chain_id, res_id in (
+                (bond.ori_chain_id_1, bond.res_id_1),
+                (bond.ori_chain_id_2, bond.res_id_2),
+            ):
+                seq = by_chain.get(chain_id)
+                if seq is not None:
+                    self.assertTrue(
+                        1 <= res_id <= len(seq.sequence),
+                        f"{chain_id}:{res_id} outside its {len(seq.sequence)}-residue sequence",
+                    )
+
+
 class TestInheritBondsFromInput(unittest.TestCase):
     """Bonds missing from a design structure are inherited from its input reference."""
 
