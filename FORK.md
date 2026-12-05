@@ -27,6 +27,7 @@ led here.
 | `feat/on-unsupported-and-visible-drops` | Promote silent Boltz/OpenFold3 `logger.debug` drops to warnings, add `--on-unsupported fail\|warn-drop\|drop` and `--drop-report`, and add `pxm check-input` |
 | `feat/inherit-bonds-from-input` | Add `--bonds-from` and `--report` to inherit missing covalent bonds from a reference structure across crops and inserted chains |
 | `fix/bond-res-ids-follow-rebuilt-sequence` | A bond's `res_id` is a position in the chain's emitted sequence, not its `label_seq_id`, for a chain written without `_entity_poly_seq` and not numbered from 1 |
+| `fix/modification-positions-follow-rebuilt-sequence` | The same correction for modification positions, which are read as sequence positions by every writer |
 
 ## Planned
 

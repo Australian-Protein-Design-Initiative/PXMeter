@@ -567,32 +567,41 @@ class Sequences:
 
             target_std_residues = Sequences._get_std_residues(entity_type)
 
-            mod_positions = []
-            mod_types = []
-            ori_chains = []
+            # Sequences and the res_id -> position map first: a modification's position
+            # is read in the same numbering a bond's is, so it needs the same correction.
+            chain_sequences: dict[str, str] = {}
             for chain_id in np.unique(
                 structure.uni_chain_id[atom_array.label_entity_id == entity_id]
             ):
-                for res_id, res_name in np.unique(
-                    res_id_and_name[structure.uni_chain_id == chain_id], axis=0
-                ):
-                    if (
-                        res_name not in target_std_residues
-                        and int(res_id) not in mod_positions
-                    ):
-                        mod_positions.append(int(res_id))
-                        mod_types.append(str(res_name))
-                ori_chains.append(chain_id)
-
-            for chain_id in ori_chains:
-                sequence, rebuilt = Sequences._chain_sequence(
+                sequence, _rebuilt = Sequences._chain_sequence(
                     structure, chain_id, entity_id, seq
                 )
+                chain_sequences[str(chain_id)] = sequence
                 positions = Sequences._res_id_positions(
                     Sequences._observed_res_ids(structure, chain_id), len(sequence)
                 )
                 if positions:
                     rebuilt_positions[str(chain_id)] = positions
+
+            # Collected across the entity's chains, as before, so two copies of one
+            # entity stay one entity rather than splitting on which modifications
+            # happened to be observed in each.
+            mod_positions = []
+            mod_types = []
+            for chain_id in chain_sequences:
+                chain_map = rebuilt_positions.get(chain_id, {})
+                for res_id, res_name in np.unique(
+                    res_id_and_name[structure.uni_chain_id == chain_id], axis=0
+                ):
+                    position = chain_map.get(int(res_id), int(res_id))
+                    if (
+                        res_name not in target_std_residues
+                        and position not in mod_positions
+                    ):
+                        mod_positions.append(position)
+                        mod_types.append(str(res_name))
+
+            for chain_id, sequence in chain_sequences.items():
                 polymer_seqs.append(
                     PolymerChainSequence(
                         sequence=sequence,
