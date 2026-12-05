@@ -351,6 +351,108 @@ class TestUnsupportedPolicyAndCheck(unittest.TestCase):
             self.assertFalse(bad_json["openfold3"]["supported"])
 
 
+class TestInheritBondsFromInput(unittest.TestCase):
+    """Bonds missing from a design structure are inherited from its input reference."""
+
+    def test_inherit_bonds_with_inserted_binder_and_no_duplicates(self):
+        from pxmeter.constants import PROTEIN
+        from pxmeter.input_builder.bonds import inherit_bonds_from_sequences
+        from pxmeter.input_builder.seq import Bond, LigandChainSequence, PolymerChainSequence
+
+        ref = Sequences(
+            name="ref",
+            sequences=(
+                PolymerChainSequence(sequence="MKTANIS", entity_type=PROTEIN, ori_chain_id="A"),
+                LigandChainSequence(ccd_codes=("NAG", "NAG"), ori_chain_id="E"),
+            ),
+            bonds=(
+                Bond(0, 5, "ND2", 1, 1, "C1", ori_chain_id_1="A", ori_chain_id_2="E"),
+                Bond(1, 1, "O4", 1, 2, "C1", ori_chain_id_1="E", ori_chain_id_2="E"),
+            ),
+        )
+        # Design inserts binder chain B at index 1, shifting E to index 2, and only keeps intra-glycan bond.
+        design = Sequences(
+            name="design",
+            sequences=(
+                PolymerChainSequence(sequence="MKTANIS", entity_type=PROTEIN, ori_chain_id="A"),
+                PolymerChainSequence(sequence="GGGG", entity_type=PROTEIN, ori_chain_id="B"),
+                LigandChainSequence(ccd_codes=("NAG", "NAG"), ori_chain_id="E"),
+            ),
+            bonds=(
+                Bond(2, 1, "O4", 2, 2, "C1", ori_chain_id_1="E", ori_chain_id_2="E"),
+            ),
+        )
+
+        merged, diags = inherit_bonds_from_sequences(design, ref)
+        self.assertEqual(len(merged.bonds), 2)
+        self.assertEqual(len(diags), 1)
+        inherited = merged.bonds[1]
+        self.assertEqual((inherited.chain_index_1, inherited.res_id_1, inherited.atom_name_1), (0, 5, "ND2"))
+        self.assertEqual((inherited.chain_index_2, inherited.res_id_2, inherited.atom_name_2), (2, 1, "C1"))
+        self.assertEqual(diags[0]["source"], "inherited")
+
+    def test_inherit_bonds_across_cropped_polymer(self):
+        from pxmeter.constants import PROTEIN
+        from pxmeter.input_builder.bonds import inherit_bonds_from_sequences
+        from pxmeter.input_builder.seq import Bond, LigandChainSequence, PolymerChainSequence
+
+        ref_seq = "AAAAAKNYTFANISGGGGGG"  # length 20; N at 1-based index 12 (0-based 11)
+        tgt_seq = ref_seq[5:18]  # cropped by 5 at N-terminus -> N moves to 1-based index 7
+        ref = Sequences(
+            name="ref",
+            sequences=(
+                PolymerChainSequence(sequence=ref_seq, entity_type=PROTEIN, ori_chain_id="A"),
+                LigandChainSequence(ccd_codes=("NAG",), ori_chain_id="E"),
+            ),
+            bonds=(Bond(0, 12, "ND2", 1, 1, "C1", ori_chain_id_1="A", ori_chain_id_2="E"),),
+        )
+        design = Sequences(
+            name="design",
+            sequences=(
+                PolymerChainSequence(sequence=tgt_seq, entity_type=PROTEIN, ori_chain_id="A"),
+                LigandChainSequence(ccd_codes=("NAG",), ori_chain_id="E"),
+            ),
+            bonds=(),
+        )
+
+        merged, diags = inherit_bonds_from_sequences(design, ref)
+        self.assertEqual(len(merged.bonds), 1)
+        self.assertEqual(merged.bonds[0].res_id_1, 7)
+        self.assertEqual(diags[0]["mapped_atom1"], ["A", 7, "ND2"])
+
+    def test_identical_glycans_do_not_cross_wire(self):
+        from pxmeter.constants import PROTEIN
+        from pxmeter.input_builder.bonds import inherit_bonds_from_sequences
+        from pxmeter.input_builder.seq import Bond, LigandChainSequence, PolymerChainSequence
+
+        ref = Sequences(
+            name="ref",
+            sequences=(
+                PolymerChainSequence(sequence="MKTANISKTANIS", entity_type=PROTEIN, ori_chain_id="A"),
+                LigandChainSequence(ccd_codes=("NAG", "NAG"), ori_chain_id="E"),
+                LigandChainSequence(ccd_codes=("NAG", "NAG"), ori_chain_id="F"),
+            ),
+            bonds=(
+                Bond(0, 5, "ND2", 1, 1, "C1", ori_chain_id_1="A", ori_chain_id_2="E"),
+                Bond(0, 10, "ND2", 2, 1, "C1", ori_chain_id_1="A", ori_chain_id_2="F"),
+            ),
+        )
+        design = Sequences(
+            name="design",
+            sequences=(
+                PolymerChainSequence(sequence="MKTANISKTANIS", entity_type=PROTEIN, ori_chain_id="A"),
+                LigandChainSequence(ccd_codes=("NAG", "NAG"), ori_chain_id="F"),
+                LigandChainSequence(ccd_codes=("NAG", "NAG"), ori_chain_id="E"),
+            ),
+            bonds=(),
+        )
+
+        merged, _ = inherit_bonds_from_sequences(design, ref)
+        self.assertEqual(len(merged.bonds), 2)
+        by_res = {b.res_id_1: merged.sequences[b.chain_index_2].ori_chain_id for b in merged.bonds}
+        self.assertEqual(by_res, {5: "E", 10: "F"})
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     unittest.main()

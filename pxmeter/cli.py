@@ -358,6 +358,20 @@ def update():
     default=None,
     help="Optional JSON path (or directory in batch mode) to record dropped features.",
 )
+@click.option(
+    "--bonds-from",
+    "bonds_from",
+    type=click.Path(path_type=Path, exists=True),
+    default=None,
+    help="Optional reference mmCIF/AF3 JSON to inherit declared bonds from.",
+)
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Optional JSON path (or directory in batch mode) to record bond diagnostics.",
+)
 def gen_input_cli(
     input_path: Optional[Path],
     output_path: Optional[Path],
@@ -374,6 +388,8 @@ def gen_input_cli(
     reassign_chain_id: bool = False,
     on_unsupported: str = "warn-drop",
     drop_report_path: Optional[Path] = None,
+    bonds_from: Optional[Path] = None,
+    report_path: Optional[Path] = None,
 ):
     """
     Generate model inputs.
@@ -417,6 +433,8 @@ def gen_input_cli(
         use_ori_chain_id=not reassign_chain_id,
         on_unsupported=on_unsupported.lower(),
         drop_report_path=drop_report_path,
+        bonds_from=bonds_from,
+        report_path=report_path,
     )
 
 

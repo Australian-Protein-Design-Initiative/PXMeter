@@ -24,6 +24,10 @@ from typing import Optional
 from joblib import Parallel, delayed
 from tqdm import tqdm
 
+from pxmeter.input_builder.bonds import (
+    inherit_bonds_from_sequences,
+    load_reference_sequences,
+)
 from pxmeter.input_builder.capabilities import (
     VALID_ON_UNSUPPORTED,
     check_unsupported,
@@ -39,6 +43,64 @@ from pxmeter.input_builder.seq import Sequences, SequencesFilter
 from pxmeter.utils import str_to_none
 
 
+def _read_raw_sequences_list(
+    input_f: Path,
+    input_type: str,
+    assembly_id: Optional[str] = None,
+    keep_polymer_crosslinks: bool = False,
+) -> list[Sequences]:
+    input_type = input_type.strip().lower()
+    if input_type == "cif":
+        return [
+            Sequences.from_mmcif(
+                input_f,
+                assembly_id=assembly_id,
+                keep_polymer_crosslinks=keep_polymer_crosslinks,
+            )
+        ]
+    if input_type == "af3":
+        return [AlpahFold3Input.from_json_file(input_f).to_sequences()]
+    if input_type == "protenix":
+        return [
+            inp.to_sequences() for inp in ProtenixInput.from_json_file_multi(input_f)
+        ]
+    if input_type == "boltz":
+        return [BoltzInput.from_yaml_file(input_f).to_sequences()]
+    if input_type == "openfold3":
+        return [
+            inp.to_sequences() for inp in OpenFold3Input.from_json_file_multi(input_f)
+        ]
+    raise ValueError(f"Unsupported input type: {input_type}")
+
+
+def _filter_sequences(
+    seqs: Sequences,
+    use_ori_chain_id: bool = True,
+    remove_entity_types: Optional[list[str]] = None,
+) -> Sequences:
+    if not use_ori_chain_id:
+        for seq in seqs.sequences:
+            seq.ori_chain_id = None
+
+    if remove_entity_types:
+        for rm_type in remove_entity_types:
+            seq_filter = SequencesFilter(seqs)
+            remove_method_map = {
+                "ligand": seq_filter.remove_ligand,
+                "ion": seq_filter.remove_ion,
+                "glycan": seq_filter.remove_glycan,
+                "protein": seq_filter.remove_protein,
+                "dna": seq_filter.remove_dna,
+                "rna": seq_filter.remove_rna,
+                "covalent_ligand": seq_filter.remove_covalent_ligand,
+            }
+            if rm_type in remove_method_map:
+                seqs = remove_method_map[rm_type]()
+            else:
+                logging.warning(f"Unknown entity type to remove: {rm_type}")
+    return seqs
+
+
 def load_sequences_list(
     input_f: Path,
     input_type: str,
@@ -48,54 +110,19 @@ def load_sequences_list(
     use_ori_chain_id: bool = True,
 ) -> list[Sequences]:
     """Load and optionally filter Sequences from a supported input file."""
-    input_type = input_type.strip().lower()
-    if input_type == "cif":
-        seqs_list = [
-            Sequences.from_mmcif(
-                input_f,
-                assembly_id=assembly_id,
-                keep_polymer_crosslinks=keep_polymer_crosslinks,
-            )
-        ]
-    elif input_type == "af3":
-        seqs_list = [AlpahFold3Input.from_json_file(input_f).to_sequences()]
-    elif input_type == "protenix":
-        seqs_list = [
-            inp.to_sequences() for inp in ProtenixInput.from_json_file_multi(input_f)
-        ]
-    elif input_type == "boltz":
-        seqs_list = [BoltzInput.from_yaml_file(input_f).to_sequences()]
-    elif input_type == "openfold3":
-        seqs_list = [
-            inp.to_sequences() for inp in OpenFold3Input.from_json_file_multi(input_f)
-        ]
-    else:
-        raise ValueError(f"Unsupported input type: {input_type}")
-
-    filtered_list: list[Sequences] = []
-    for seqs in seqs_list:
-        if not use_ori_chain_id:
-            for seq in seqs.sequences:
-                seq.ori_chain_id = None
-
-        if remove_entity_types:
-            for rm_type in remove_entity_types:
-                seq_filter = SequencesFilter(seqs)
-                remove_method_map = {
-                    "ligand": seq_filter.remove_ligand,
-                    "ion": seq_filter.remove_ion,
-                    "glycan": seq_filter.remove_glycan,
-                    "protein": seq_filter.remove_protein,
-                    "dna": seq_filter.remove_dna,
-                    "rna": seq_filter.remove_rna,
-                    "covalent_ligand": seq_filter.remove_covalent_ligand,
-                }
-                if rm_type in remove_method_map:
-                    seqs = remove_method_map[rm_type]()
-                else:
-                    logging.warning(f"Unknown entity type to remove: {rm_type}")
-        filtered_list.append(seqs)
-    return filtered_list
+    return [
+        _filter_sequences(
+            seqs,
+            use_ori_chain_id=use_ori_chain_id,
+            remove_entity_types=remove_entity_types,
+        )
+        for seqs in _read_raw_sequences_list(
+            input_f,
+            input_type,
+            assembly_id=assembly_id,
+            keep_polymer_crosslinks=keep_polymer_crosslinks,
+        )
+    ]
 
 
 def gen_one(
@@ -110,6 +137,8 @@ def gen_one(
     use_ori_chain_id: bool = True,
     on_unsupported: str = "warn-drop",
     drop_report_path: Optional[Path] = None,
+    bonds_from: Optional[Path] = None,
+    report_path: Optional[Path] = None,
 ):
     """
     Generate a single model-input file from one source file.
@@ -131,18 +160,37 @@ def gen_one(
         on_unsupported (str, optional): Policy for features unsupported by `output_type`.
             Choices: "fail", "warn-drop", "drop". Defaults to "warn-drop".
         drop_report_path (Path | None, optional): Optional path to write a JSON drop report.
+        bonds_from (Path | None, optional): Reference mmCIF/AF3 JSON to inherit declared bonds from.
+        report_path (Path | None, optional): Optional JSON path to write bond diagnostics.
     """
     output_f.parent.mkdir(parents=True, exist_ok=True)
-    seqs_list = load_sequences_list(
+    seqs_list = _read_raw_sequences_list(
         input_f,
         input_type,
         assembly_id=assembly_id,
         keep_polymer_crosslinks=keep_polymer_crosslinks,
-        remove_entity_types=remove_entity_types,
-        use_ori_chain_id=use_ori_chain_id,
+    )
+    ref_seqs = (
+        load_reference_sequences(
+            bonds_from,
+            assembly_id=assembly_id,
+            keep_polymer_crosslinks=keep_polymer_crosslinks,
+        )
+        if bonds_from is not None
+        else None
     )
 
     for i, seqs in enumerate(seqs_list):
+        bond_diags: list[dict] = []
+        if ref_seqs is not None:
+            seqs, bond_diags = inherit_bonds_from_sequences(seqs, ref_seqs)
+
+        seqs = _filter_sequences(
+            seqs,
+            use_ori_chain_id=use_ori_chain_id,
+            remove_entity_types=remove_entity_types,
+        )
+
         drops = check_unsupported(seqs, output_type)
         enforce_unsupported_policy(drops, on_unsupported, output_type)
 
@@ -159,9 +207,17 @@ def gen_one(
                 if drop_report_path is not None
                 else None
             )
+            curr_report_f = (
+                report_path.with_name(
+                    f"{report_path.stem}_{name_suffix}{report_path.suffix}"
+                )
+                if report_path is not None
+                else None
+            )
         else:
             curr_output_f = output_f
             curr_drop_report_f = drop_report_path
+            curr_report_f = report_path
 
         if curr_drop_report_f is not None:
             curr_drop_report_f.parent.mkdir(parents=True, exist_ok=True)
@@ -171,6 +227,18 @@ def gen_one(
                         "engine": output_type.strip().lower(),
                         "policy": on_unsupported,
                         "dropped": [d.to_dict() for d in drops],
+                    },
+                    f,
+                    indent=2,
+                )
+
+        if curr_report_f is not None:
+            curr_report_f.parent.mkdir(parents=True, exist_ok=True)
+            with curr_report_f.open("w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "bonds_from": str(bonds_from) if bonds_from is not None else None,
+                        "inherited_bonds": bond_diags,
                     },
                     f,
                     indent=2,
@@ -200,6 +268,8 @@ def gen_batch(
     use_ori_chain_id: bool = True,
     on_unsupported: str = "warn-drop",
     drop_report_path: Optional[Path] = None,
+    bonds_from: Optional[Path] = None,
+    report_path: Optional[Path] = None,
 ):
     """
     Generate model-input files for a batch of inputs in parallel.
@@ -222,6 +292,8 @@ def gen_batch(
         on_unsupported (str, optional): Policy for features unsupported by `output_type`.
             Defaults to "warn-drop".
         drop_report_path (Path | None, optional): Optional directory for per-file JSON drop reports.
+        bonds_from (Path | None, optional): Reference mmCIF/AF3 JSON to inherit declared bonds from.
+        report_path (Path | None, optional): Optional directory for per-file JSON bond reports.
     """
 
     def try_gen_one(
@@ -236,6 +308,8 @@ def gen_batch(
         use_ori_chain_id,
         on_unsupported,
         per_file_drop_report,
+        bonds_from,
+        per_file_report,
     ):
         try:
             gen_one(
@@ -250,6 +324,8 @@ def gen_batch(
                 use_ori_chain_id,
                 on_unsupported=on_unsupported,
                 drop_report_path=per_file_drop_report,
+                bonds_from=bonds_from,
+                report_path=per_file_report,
             )
             return 1
         except Exception as e:
@@ -283,6 +359,10 @@ def gen_batch(
                     on_unsupported,
                     (drop_report_path / f"{out.stem}.drop_report.json")
                     if drop_report_path is not None
+                    else None,
+                    bonds_from,
+                    (report_path / f"{out.stem}.report.json")
+                    if report_path is not None
                     else None,
                 )
                 for inp, out in input_and_output_files
@@ -319,6 +399,8 @@ def run_gen_input(
     use_ori_chain_id: bool = True,
     on_unsupported: str = "warn-drop",
     drop_report_path: Optional[Path] = None,
+    bonds_from: Optional[Path] = None,
+    report_path: Optional[Path] = None,
 ):
     """
     Entry point for generating model inputs from files or directories.
@@ -445,6 +527,8 @@ def run_gen_input(
             use_ori_chain_id,
             on_unsupported=on_unsupported,
             drop_report_path=drop_report_path,
+            bonds_from=bonds_from,
+            report_path=report_path,
         )
 
     else:
@@ -460,6 +544,8 @@ def run_gen_input(
             use_ori_chain_id,
             on_unsupported=on_unsupported,
             drop_report_path=drop_report_path,
+            bonds_from=bonds_from,
+            report_path=report_path,
         )
         logging.info("Generated %s from %s", output_path, input_path)
 
@@ -578,6 +664,20 @@ def main():
         default=None,
         help="Optional path to write a JSON report of dropped features.",
     )
+    parser.add_argument(
+        "--bonds-from",
+        dest="bonds_from",
+        type=Path,
+        default=None,
+        help="Optional reference mmCIF/AF3 JSON to inherit declared bonds from.",
+    )
+    parser.add_argument(
+        "--report",
+        dest="report_path",
+        type=Path,
+        default=None,
+        help="Optional JSON path (or directory in batch mode) to record bond diagnostics.",
+    )
     parser.set_defaults(use_ori_chain_id=True)
     args = parser.parse_args()
 
@@ -617,6 +717,8 @@ def main():
         use_ori_chain_id=args.use_ori_chain_id,
         on_unsupported=args.on_unsupported,
         drop_report_path=args.drop_report_path,
+        bonds_from=args.bonds_from,
+        report_path=args.report_path,
     )
 
 
