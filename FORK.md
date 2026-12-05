@@ -24,6 +24,8 @@ led here.
 |---|---|
 | `feat/pyproject-and-optional-antibody-deps` | `pyproject.toml` replaces `setup.py`; `anarcii` (and so PyTorch) moves to an optional `antibody` extra, so `uvx --from git+<url> pxm` works without a multi-GB download |
 | `feat/validate-entity-poly-against-atom-site` | Chain sequences are cross-checked against the observed residues, so a file with a wrong entity-to-chain mapping no longer yields a silently wrong sequence |
+| `feat/on-unsupported-and-visible-drops` | Promote silent Boltz/OpenFold3 `logger.debug` drops to warnings, add `--on-unsupported fail\|warn-drop\|drop` and `--drop-report`, and add `pxm check-input` |
+| `feat/inherit-bonds-from-input` | Add `--bonds-from` and `--report` to inherit missing covalent bonds from a reference structure across crops and inserted chains |
 
 ## Planned
 
