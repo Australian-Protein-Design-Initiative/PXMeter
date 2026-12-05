@@ -13,6 +13,7 @@
 # limitations under the License.
 
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Union
@@ -38,7 +39,10 @@ from pxmeter.constants import (
     RNA_STD_RESIDUES,
     STD_RESIDUES,
 )
+from pxmeter.data.ccd import get_ccd_one_letter_code
 from pxmeter.data.struct import Structure
+
+logger = logging.getLogger(__name__)
 
 
 class BaseChainSequence:
@@ -431,6 +435,72 @@ class Sequences:
         return STD_RESIDUES
 
     @staticmethod
+    def _observed_sequence(structure: Structure, chain_id: str) -> str:
+        """
+        One-letter sequence of the residues actually present in `chain_id`, in res_id order.
+
+        Uses the same CCD lookup as `MMCIFParser.res_names_to_sequence`, so an unknown or
+        modified component becomes "X" on this side exactly as it does on the entity side.
+        """
+        chain_mask = structure.uni_chain_id == chain_id
+        res_ids = structure.atom_array.res_id[chain_mask]
+        res_names = structure.atom_array.res_name[chain_mask]
+        _, starts = np.unique(res_ids, return_index=True)
+        seq = ""
+        for res_name in res_names[np.sort(starts)]:
+            one = get_ccd_one_letter_code(str(res_name))
+            seq += "X" if one is None or one == "?" or len(one) > 1 else one
+        return seq
+
+    @staticmethod
+    def _is_subsequence(observed: str, entity_seq: str) -> bool:
+        """
+        Whether every observed residue appears in `entity_seq`, in order.
+
+        A chain's observed residues are a subset of its entity's full sequence - gaps and
+        unresolved termini remove residues but never reorder or replace them - so a chain
+        that is not a subsequence of the entity it is assigned to has been mis-assigned.
+        Testing containment rather than equality keeps this quiet for the ordinary case of
+        a structure with unmodelled regions.
+
+        "X" matches anything: it is what the CCD lookup yields for a component it does not
+        know, and the two sides can disagree on which of them is unknown.
+        """
+        remaining = iter(entity_seq)
+        return all(
+            any(c == o or c == "X" or o == "X" for c in remaining) for o in observed
+        )
+
+    @staticmethod
+    def _chain_sequence(
+        structure: Structure, chain_id: str, entity_id: str, entity_seq: str
+    ) -> str:
+        """
+        The sequence to use for `chain_id`, preferring its entity's.
+
+        Falls back to the observed residues when the file's `_entity_poly_seq` cannot be
+        describing this chain. That happens with structures written by prediction and design
+        tools rather than deposited ones: RFdiffusion4-Proteina, for example, has been seen
+        to list a designed binder chain and an unrelated target chain under a single
+        `_entity_poly` entity, giving both the binder's sequence.
+        """
+        observed = Sequences._observed_sequence(structure, chain_id)
+        if not observed or Sequences._is_subsequence(observed, entity_seq):
+            return entity_seq
+
+        logger.warning(
+            "Chain %s is assigned to entity %s, but its %d observed residues are not a "
+            "subsequence of that entity's %d-residue _entity_poly_seq. The file's entity "
+            "records cannot be describing this chain, so its sequence has been rebuilt "
+            "from atom_site instead. Any unresolved residues are therefore missing from it.",
+            chain_id,
+            entity_id,
+            len(observed),
+            len(entity_seq),
+        )
+        return observed
+
+    @staticmethod
     def _get_polymer_seqs(structure: Structure) -> list[PolymerChainSequence]:
         atom_array = structure.atom_array
         res_id_and_name = np.stack((atom_array.res_id, atom_array.res_name), axis=1)
@@ -469,7 +539,9 @@ class Sequences:
             for chain_id in ori_chains:
                 polymer_seqs.append(
                     PolymerChainSequence(
-                        sequence=seq,
+                        sequence=Sequences._chain_sequence(
+                            structure, chain_id, entity_id, seq
+                        ),
                         entity_type=str(entity_type),
                         modifications=tuple(zip(mod_positions, mod_types)),
                         ori_entity_id=str(entity_id),
