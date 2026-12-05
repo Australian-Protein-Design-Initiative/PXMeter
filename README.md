@@ -28,9 +28,25 @@ pip install pxmeter
 # Install from source
 git clone https://github.com/bytedance/PXMeter.git
 cd PXMeter
-pip install -r requirements.txt
 pip install -e .
 ```
+
+The antibody metrics need `anarcii`, which pulls in PyTorch. It is an optional extra, so
+install it only if you need those metrics:
+
+```bash
+pip install "pxmeter[antibody]"
+```
+
+With [uv](https://docs.astral.sh/uv/), the CLI can be run straight from the repository
+without installing anything:
+
+```bash
+uvx -p 3.11 --from git+https://github.com/bytedance/PXMeter pxm --help
+```
+
+`-p 3.11` is worth keeping: `gemmi==0.7.0` ships no wheels for the newest Python releases,
+so without it uv may pick an interpreter that forces a source build.
 
 PXMeter directly uses the Chemical Component Dictionary (CCD) bundled with Biotite. To update the CCD files:
 
