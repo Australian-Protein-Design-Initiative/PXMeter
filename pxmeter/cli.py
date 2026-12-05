@@ -339,6 +339,20 @@ def update():
     is_flag=True,
     help="Reassign chain IDs, ignoring original ones from the input file.",
 )
+@click.option(
+    "--bonds-from",
+    "bonds_from",
+    type=click.Path(path_type=Path, exists=True),
+    default=None,
+    help="Optional reference mmCIF/AF3 JSON to inherit declared bonds from.",
+)
+@click.option(
+    "--report",
+    "report_path",
+    type=click.Path(path_type=Path),
+    default=None,
+    help="Optional JSON path (or directory in batch mode) to record bond diagnostics.",
+)
 def gen_input_cli(
     input_path: Optional[Path],
     output_path: Optional[Path],
@@ -353,6 +367,8 @@ def gen_input_cli(
     keep_polymer_crosslinks: bool = False,
     remove_entity_types: Optional[str] = None,
     reassign_chain_id: bool = False,
+    bonds_from: Optional[Path] = None,
+    report_path: Optional[Path] = None,
 ):
     """
     Generate model inputs.
@@ -394,4 +410,6 @@ def gen_input_cli(
         keep_polymer_crosslinks=keep_polymer_crosslinks,
         remove_entity_types=remove_entity_types_lst,
         use_ori_chain_id=not reassign_chain_id,
+        bonds_from=bonds_from,
+        report_path=report_path,
     )

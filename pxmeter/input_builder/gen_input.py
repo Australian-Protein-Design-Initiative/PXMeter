@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import argparse
+import json
 import logging
 import random
 import re
@@ -23,6 +24,10 @@ from typing import Optional
 from joblib import Parallel, delayed
 from tqdm import tqdm
 
+from pxmeter.input_builder.bonds import (
+    inherit_bonds_from_sequences,
+    load_reference_sequences,
+)
 from pxmeter.input_builder.constants import VALID_INPUT_TYPES, VALID_OUTPUT_TYPES
 from pxmeter.input_builder.interactive import run_interactive_gen
 from pxmeter.input_builder.model_inputs.alphafold3 import AlpahFold3Input
@@ -43,6 +48,8 @@ def gen_one(
     keep_polymer_crosslinks: bool = False,
     remove_entity_types: Optional[list[str]] = None,
     use_ori_chain_id: bool = True,
+    bonds_from: Optional[Path] = None,
+    report_path: Optional[Path] = None,
 ):
     """
     Generate a single model-input file from one source file.
@@ -61,6 +68,8 @@ def gen_one(
             Choices: "ligand", "ion", "glycan", "protein", "dna", "rna", "covalent_ligand".
         use_ori_chain_id (bool, optional): If True, use original chain ID from the input file.
             Defaults to True.
+        bonds_from (Path | None, optional): Reference mmCIF/AF3 JSON to inherit declared bonds from.
+        report_path (Path | None, optional): Optional JSON path to write bond diagnostics.
     """
     output_f.parent.mkdir(parents=True, exist_ok=True)
     if input_type == "cif":
@@ -86,7 +95,21 @@ def gen_one(
     else:
         raise ValueError(f"Unsupported input type: {input_type}")
 
+    ref_seqs = (
+        load_reference_sequences(
+            bonds_from,
+            assembly_id=assembly_id,
+            keep_polymer_crosslinks=keep_polymer_crosslinks,
+        )
+        if bonds_from is not None
+        else None
+    )
+
     for i, seqs in enumerate(seqs_list):
+        bond_diags: list[dict] = []
+        if ref_seqs is not None:
+            seqs, bond_diags = inherit_bonds_from_sequences(seqs, ref_seqs)
+
         if not use_ori_chain_id:
             for seq in seqs.sequences:
                 seq.ori_chain_id = None
@@ -114,8 +137,28 @@ def gen_one(
             curr_output_f = output_f.with_name(
                 f"{output_f.stem}_{name_suffix}{output_f.suffix}"
             )
+            curr_report_f = (
+                report_path.with_name(
+                    f"{report_path.stem}_{name_suffix}{report_path.suffix}"
+                )
+                if report_path is not None
+                else None
+            )
         else:
             curr_output_f = output_f
+            curr_report_f = report_path
+
+        if curr_report_f is not None:
+            curr_report_f.parent.mkdir(parents=True, exist_ok=True)
+            with curr_report_f.open("w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "bonds_from": str(bonds_from) if bonds_from is not None else None,
+                        "inherited_bonds": bond_diags,
+                    },
+                    f,
+                    indent=2,
+                )
 
         if output_type == "af3":
             AlpahFold3Input.from_sequences(seqs, seeds).to_json_file(curr_output_f)
@@ -139,6 +182,8 @@ def gen_batch(
     keep_polymer_crosslinks: bool = False,
     remove_entity_types: Optional[list[str]] = None,
     use_ori_chain_id: bool = True,
+    bonds_from: Optional[Path] = None,
+    report_path: Optional[Path] = None,
 ):
     """
     Generate model-input files for a batch of inputs in parallel.
@@ -158,6 +203,8 @@ def gen_batch(
         remove_entity_types (list[str] | None, optional): List of entity types to remove.
         use_ori_chain_id (bool, optional): If True, use original chain ID from the input file.
             Defaults to True.
+        bonds_from (Path | None, optional): Reference mmCIF/AF3 JSON to inherit declared bonds from.
+        report_path (Path | None, optional): Optional directory for per-file JSON bond reports.
     """
 
     def try_gen_one(
@@ -170,6 +217,8 @@ def gen_batch(
         keep_polymer_crosslinks,
         remove_entity_types,
         use_ori_chain_id,
+        bonds_from,
+        per_file_report,
     ):
         try:
             gen_one(
@@ -182,6 +231,8 @@ def gen_batch(
                 keep_polymer_crosslinks,
                 remove_entity_types,
                 use_ori_chain_id,
+                bonds_from=bonds_from,
+                report_path=per_file_report,
             )
             return 1
         except Exception as e:
@@ -212,6 +263,10 @@ def gen_batch(
                     keep_polymer_crosslinks,
                     remove_entity_types,
                     use_ori_chain_id,
+                    bonds_from,
+                    (report_path / f"{out.stem}.report.json")
+                    if report_path is not None
+                    else None,
                 )
                 for inp, out in input_and_output_files
             ),
@@ -245,6 +300,8 @@ def run_gen_input(
     keep_polymer_crosslinks: bool = False,
     remove_entity_types: Optional[list[str]] = None,
     use_ori_chain_id: bool = True,
+    bonds_from: Optional[Path] = None,
+    report_path: Optional[Path] = None,
 ):
     """
     Entry point for generating model inputs from files or directories.
@@ -369,6 +426,8 @@ def run_gen_input(
             keep_polymer_crosslinks,
             remove_entity_types,
             use_ori_chain_id,
+            bonds_from=bonds_from,
+            report_path=report_path,
         )
 
     else:
@@ -382,6 +441,8 @@ def run_gen_input(
             keep_polymer_crosslinks,
             remove_entity_types,
             use_ori_chain_id,
+            bonds_from=bonds_from,
+            report_path=report_path,
         )
         logging.info("Generated %s from %s", output_path, input_path)
 
@@ -485,6 +546,20 @@ def main():
         action="store_false",
         help="Reassign chain IDs, ignoring original ones from the input file.",
     )
+    parser.add_argument(
+        "--bonds-from",
+        dest="bonds_from",
+        type=Path,
+        default=None,
+        help="Optional reference mmCIF/AF3 JSON to inherit declared bonds from.",
+    )
+    parser.add_argument(
+        "--report",
+        dest="report_path",
+        type=Path,
+        default=None,
+        help="Optional JSON path (or directory in batch mode) to record bond diagnostics.",
+    )
     parser.set_defaults(use_ori_chain_id=True)
     args = parser.parse_args()
 
@@ -522,6 +597,8 @@ def main():
         keep_polymer_crosslinks=args.keep_polymer_crosslinks,
         remove_entity_types=remove_entity_types,
         use_ori_chain_id=args.use_ori_chain_id,
+        bonds_from=args.bonds_from,
+        report_path=args.report_path,
     )
 
 
