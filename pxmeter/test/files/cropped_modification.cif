@@ -1,0 +1,66 @@
+data_test_cropped_modification
+#
+loop_
+_entity.id
+_entity.type
+_entity.pdbx_description
+1 polymer .
+#
+loop_
+_entity_poly.entity_id
+_entity_poly.type
+_entity_poly.nstd_linkage
+_entity_poly.nstd_monomer
+_entity_poly.pdbx_seq_one_letter_code
+_entity_poly.pdbx_seq_one_letter_code_can
+_entity_poly.pdbx_strand_id
+_entity_poly.pdbx_target_identifier
+1 'polypeptide(L)' no yes AA(SEP)AA AAMAA A ?
+#
+loop_
+_struct_asym.id
+_struct_asym.entity_id
+A 1
+#
+loop_
+_atom_site.group_PDB
+_atom_site.id
+_atom_site.type_symbol
+_atom_site.label_atom_id
+_atom_site.label_alt_id
+_atom_site.label_comp_id
+_atom_site.label_asym_id
+_atom_site.label_entity_id
+_atom_site.label_seq_id
+_atom_site.pdbx_PDB_ins_code
+_atom_site.Cartn_x
+_atom_site.Cartn_y
+_atom_site.Cartn_z
+_atom_site.occupancy
+_atom_site.B_iso_or_equiv
+_atom_site.auth_seq_id
+_atom_site.auth_comp_id
+_atom_site.auth_asym_id
+_atom_site.auth_atom_id
+_atom_site.pdbx_PDB_model_num
+ATOM 1 N N . ALA A 1 11 ? 1.000 22.000 3.000 1.00 50.00 11 ALA A N 1
+ATOM 2 C CA . ALA A 1 11 ? 2.000 22.000 3.000 1.00 50.00 11 ALA A CA 1
+ATOM 3 C C . ALA A 1 11 ? 3.000 22.000 3.000 1.00 50.00 11 ALA A C 1
+ATOM 4 O O . ALA A 1 11 ? 4.000 22.000 3.000 1.00 50.00 11 ALA A O 1
+ATOM 5 N N . ALA A 1 12 ? 5.000 24.000 3.000 1.00 50.00 12 ALA A N 1
+ATOM 6 C CA . ALA A 1 12 ? 6.000 24.000 3.000 1.00 50.00 12 ALA A CA 1
+ATOM 7 C C . ALA A 1 12 ? 7.000 24.000 3.000 1.00 50.00 12 ALA A C 1
+ATOM 8 O O . ALA A 1 12 ? 8.000 24.000 3.000 1.00 50.00 12 ALA A O 1
+ATOM 9 N N . SEP A 1 13 ? 9.000 26.000 3.000 1.00 50.00 13 SEP A N 1
+ATOM 10 C CA . SEP A 1 13 ? 10.000 26.000 3.000 1.00 50.00 13 SEP A CA 1
+ATOM 11 C C . SEP A 1 13 ? 11.000 26.000 3.000 1.00 50.00 13 SEP A C 1
+ATOM 12 O O . SEP A 1 13 ? 12.000 26.000 3.000 1.00 50.00 13 SEP A O 1
+ATOM 13 N N . ALA A 1 14 ? 13.000 28.000 3.000 1.00 50.00 14 ALA A N 1
+ATOM 14 C CA . ALA A 1 14 ? 14.000 28.000 3.000 1.00 50.00 14 ALA A CA 1
+ATOM 15 C C . ALA A 1 14 ? 15.000 28.000 3.000 1.00 50.00 14 ALA A C 1
+ATOM 16 O O . ALA A 1 14 ? 16.000 28.000 3.000 1.00 50.00 14 ALA A O 1
+ATOM 17 N N . ALA A 1 15 ? 17.000 30.000 3.000 1.00 50.00 15 ALA A N 1
+ATOM 18 C CA . ALA A 1 15 ? 18.000 30.000 3.000 1.00 50.00 15 ALA A CA 1
+ATOM 19 C C . ALA A 1 15 ? 19.000 30.000 3.000 1.00 50.00 15 ALA A C 1
+ATOM 20 O O . ALA A 1 15 ? 20.000 30.000 3.000 1.00 50.00 15 ALA A O 1
+#

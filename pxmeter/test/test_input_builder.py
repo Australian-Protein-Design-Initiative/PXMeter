@@ -385,6 +385,20 @@ class TestBondResIdsArePositions(unittest.TestCase):
         # _entity_poly_seq, which label_seq_id indexes, so renumbering would break it.
         self.assertEqual(Sequences._res_id_positions([3, 4, 7, 8], 10), {})
 
+    def test_a_modification_in_a_cropped_chain_gets_its_position(self):
+        """A modification is read as a sequence position too, so it needs the same map.
+
+        The fixture is a chain numbered 11-15 with a phosphoserine at label_seq 13 and
+        no _entity_poly_seq. Its sequence is five residues long, so the modification
+        belongs at position 3; left at 13 it is outside the sequence entirely, and the
+        Boltz writer indexes straight into it.
+        """
+        seqs = Sequences.from_mmcif(TEST_DATA_DIR / "cropped_modification.cif")
+        polymer = [s for s in seqs.sequences if getattr(s, "sequence", None)]
+        self.assertEqual(len(polymer), 1)
+        self.assertEqual(polymer[0].sequence, "AASAA")
+        self.assertEqual(polymer[0].modifications, ((3, "SEP"),))
+
     def test_a_deposited_structure_keeps_its_bond_res_ids(self):
         """7n0a's bonds come out exactly as before: the remap must not touch them."""
         seqs = Sequences.from_mmcif(TEST_DATA_DIR / "7n0a_ref.cif", keep_polymer_crosslinks=True)
